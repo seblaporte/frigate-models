@@ -1,0 +1,67 @@
+name: Export d'un modèle
+
+on:
+  workflow_dispatch:
+    inputs:
+      model_size:
+        description: Taille YOLOv9 (t, s, m, c, e)
+        type: choice
+        options: [t, s, m, c, e]
+        default: s
+      img_size:
+        description: Résolution d'entrée (doit correspondre à model.width/height de Frigate)
+        type: choice
+        options: ["320", "640"]
+        default: "320"
+
+permissions:
+  contents: write
+
+env:
+  # Code d'export épinglé : le changer est un choix volontaire, par PR
+  YOLOV9_COMMIT: 5b1ea9a8b3f0ffe4fe0e203ec6232d788bb3fcff
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Exporter en ONNX
+        env:
+          SIZE: ${{ inputs.model_size }}
+          IMG: ${{ inputs.img_size }}
+        run: |
+          docker build export \
+            --build-arg YOLOV9_COMMIT="$YOLOV9_COMMIT" \
+            --build-arg MODEL_SIZE="$SIZE" \
+            --build-arg IMG_SIZE="$IMG" \
+            --output out
+
+      - name: Publier la release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SIZE: ${{ inputs.model_size }}
+          IMG: ${{ inputs.img_size }}
+        run: |
+          sha=$(sha256sum out/model.onnx | awk '{print $1}')
+          # Nom adressé par contenu : un modèle n'écrase jamais un autre dans model_cache/
+          name="yolov9-$SIZE-$IMG-${sha:0:12}.onnx"
+          mv out/model.onnx "out/$name"
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/${name%.onnx}/$name"
+          {
+            echo "Export YOLOv9-$SIZE en $IMG×$IMG, pour \`model_type: yolo-generic\` (nchw, float, coco-80)."
+            echo
+            echo "- sha256 : \`$sha\`"
+            echo "- code yolov9 : WongKinYiu/yolov9@$YOLOV9_COMMIT"
+            echo "- poids d'origine : \`$(awk '{print $1}' out/weights.sha256)\` (yolov9-$SIZE-converted.pt, release v0.1)"
+            echo "- workflow : $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo
+            echo "Ligne de models.lock (frigate-config) :"
+            echo
+            echo '```'
+            echo "/config/model_cache/$name $sha $url"
+            echo '```'
+          } >notes.md
+          gh release create "${name%.onnx}" "out/$name" --title "${name%.onnx}" --notes-file notes.md
+          cat notes.md >>"$GITHUB_STEP_SUMMARY"
